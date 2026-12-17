@@ -34,7 +34,13 @@ Always use `uv run` to execute Python commands (e.g., `uv run pytest`, `uv run p
 ```
 input.md → [mmdc] → processed.md + SVGs → [pandoc] → output.html
 → [process_html.py] → cleaned HTML with inlined SVGs → [WeasyPrint] → output.pdf
+
+input.html → [html_to_pdf.py: headless Chrome/Chromium] → output.pdf
 ```
+
+HTML input bypasses pandoc and WeasyPrint: WeasyPrint is not a browser and
+mis-renders modern CSS (`light-dark()` draws black). The browser lookup order is
+in `src/python/html_to_pdf.py`'s docstring and the README's "HTML Input".
 
 ## Key Conventions
 

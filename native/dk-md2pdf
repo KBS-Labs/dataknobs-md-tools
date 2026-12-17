@@ -150,9 +150,16 @@ check_dependencies() {
 usage() {
     cat << EOF
 Usage: $(basename "$0") [OPTIONS] input.md [output]
+       $(basename "$0") [OPTIONS] input.html [output.pdf]
 
 Convert Markdown files with Mermaid diagrams to PDF or HTML.
 Output format is auto-detected from file extension (.html/.htm for HTML, .pdf for PDF).
+
+An HTML file (.html/.htm) as input is printed to PDF by a headless Chrome or
+Chromium, so the PDF matches the page as a browser shows it. The page's own
+CSS decides its look: the Markdown options (theme, fonts, TOC, Mermaid) do not
+apply. The browser is found automatically; set DK_MD_BROWSER or use --browser
+to choose one.
 
 OPTIONS:
     -h, --help          Show this help message
@@ -171,6 +178,7 @@ OPTIONS:
     --font-code FONT    Font for code blocks (e.g., "Monaco", "Courier")
     --font-size SIZE    Base font size in pixels (default: 16)
     --font-size-print SIZE  Print font size in points (default: 12pt)
+    --browser PATH      Browser for HTML input (default: found automatically)
 
 EXAMPLES:
     $(basename "$0") input.md                    # Creates input.pdf
@@ -183,6 +191,7 @@ EXAMPLES:
     $(basename "$0") --list-fonts                # List all available fonts
     $(basename "$0") --font-body "Georgia" --font-code "Monaco" input.md # Custom fonts
     $(basename "$0") --font-size 14 input.md     # Larger font size
+    $(basename "$0") page.html                   # Print an HTML page to page.pdf
 
 EOF
 }
@@ -201,6 +210,8 @@ FONT_CODE=""
 FONT_SIZE=""
 FONT_SIZE_PRINT=""
 LIST_FONTS=false
+THEME_SET=false
+BROWSER=""
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -214,6 +225,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         -t|--theme)
             THEME="$2"
+            THEME_SET=true
             shift 2
             ;;
         -v|--verbose)
@@ -268,6 +280,10 @@ while [[ $# -gt 0 ]]; do
             FONT_SIZE_PRINT="$2"
             shift 2
             ;;
+        --browser)
+            BROWSER="$2"
+            shift 2
+            ;;
         -*)
             print_error "Unknown option: $1"
             usage
@@ -319,6 +335,62 @@ fi
 if [ ! -f "$INPUT_FILE" ]; then
     print_error "Input file not found: $INPUT_FILE"
     exit 1
+fi
+
+# HTML input: print it with a headless browser (python/html_to_pdf.py), not
+# pandoc and WeasyPrint. WeasyPrint is not a browser and mis-renders modern CSS
+# that hand-written pages use, such as light-dark() colours, which it draws
+# black. The Markdown steps (Mermaid, pandoc, themes, fonts) do not apply.
+INPUT_EXT_LOWER=$(echo "${INPUT_FILE##*.}" | tr '[:upper:]' '[:lower:]')
+if [ "$INPUT_EXT_LOWER" = "html" ] || [ "$INPUT_EXT_LOWER" = "htm" ]; then
+    if [ -z "$OUTPUT_FILE" ]; then
+        OUTPUT_FILE="${INPUT_FILE%.*}.pdf"
+    fi
+    OUTPUT_EXT_LOWER=$(echo "${OUTPUT_FILE##*.}" | tr '[:upper:]' '[:lower:]')
+    if [ "$FORMAT_OVERRIDE" = "html" ] || [ "$OUTPUT_EXT_LOWER" = "html" ] || [ "$OUTPUT_EXT_LOWER" = "htm" ]; then
+        print_error "The input is already HTML; HTML input can only be converted to PDF"
+        exit 1
+    fi
+
+    IGNORED=()
+    [ "$THEME_SET" = true ] && IGNORED+=("--theme")
+    [ "$INCLUDE_TOC" = true ] && IGNORED+=("--toc")
+    [ "$STANDALONE" = true ] && IGNORED+=("--standalone")
+    [ "$KEEP_HTML" = true ] && IGNORED+=("--keep-html")
+    [ "$KEEP_SVGS" = true ] && IGNORED+=("--keep-svgs")
+    [ "$SKIP_MERMAID" = true ] && IGNORED+=("--no-mermaid")
+    [ "$SHOW_FILENAME" = true ] && IGNORED+=("--show-filename")
+    [ -n "$FONT_BODY" ] && IGNORED+=("--font-body")
+    [ -n "$FONT_CODE" ] && IGNORED+=("--font-code")
+    [ -n "$FONT_SIZE" ] && IGNORED+=("--font-size")
+    [ -n "$FONT_SIZE_PRINT" ] && IGNORED+=("--font-size-print")
+    if [ ${#IGNORED[@]} -gt 0 ]; then
+        print_warning "Ignored for HTML input (the page's own CSS applies): ${IGNORED[*]}"
+    fi
+
+    if [ -f "$OUTPUT_FILE" ] && [ "$OVERWRITE" = false ]; then
+        print_error "Output file already exists: $OUTPUT_FILE"
+        echo "Use --overwrite to force overwrite"
+        exit 1
+    fi
+
+    # run_python changes to the project root, so pass absolute paths.
+    INPUT_ABS="$(cd "$(dirname "$INPUT_FILE")" && pwd)/$(basename "$INPUT_FILE")"
+    OUTPUT_DIR_ABS="$(mkdir -p "$(dirname "$OUTPUT_FILE")" && cd "$(dirname "$OUTPUT_FILE")" && pwd)"
+    OUTPUT_ABS="$OUTPUT_DIR_ABS/$(basename "$OUTPUT_FILE")"
+
+    HTML_ARGS=("$INPUT_ABS" "$OUTPUT_ABS")
+    [ -n "$BROWSER" ] && HTML_ARGS+=(--browser "$BROWSER")
+    [ "$VERBOSE" = true ] && HTML_ARGS+=(--verbose)
+
+    print_info "Processing: $INPUT_FILE → $OUTPUT_FILE"
+    print_info "Printing HTML with a headless browser..."
+    if ! run_python -m python.html_to_pdf "${HTML_ARGS[@]}"; then
+        print_error "Failed to create output file"
+        exit 1
+    fi
+    print_info "Successfully created: $OUTPUT_FILE"
+    exit 0
 fi
 
 # Determine output format from file extension if provided
