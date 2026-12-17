@@ -343,6 +343,7 @@ Chrome or Chromium, so the PDF matches the page as a browser shows it:
 dk-md2pdf page.html                 # Creates page.pdf
 dk-md2pdf page.html out/report.pdf  # Choose the output
 dk-md2pdf -v page.html              # Show which browser printed it
+dk-md2pdf --font-size 13 page.html  # Smaller: body text at 13px, the rest in proportion
 ```
 
 **Why a browser and not WeasyPrint.** WeasyPrint renders the HTML that pandoc
@@ -352,9 +353,22 @@ colours come out black, and `repeat(auto-fit, ...)` grids are dropped. Markdown
 input still goes through pandoc and WeasyPrint as before.
 
 **What does not apply.** The page's own CSS decides how it looks, so the
-Markdown options (`--theme`, `--toc`, `--font-*`, `--keep-html`, Mermaid) are
-ignored for HTML input, with a warning naming each one given. HTML input
-converts to PDF only.
+Markdown options (`--theme`, `--toc`, `--font-body`, `--font-code`,
+`--keep-html`, Mermaid) are ignored for HTML input, with a warning naming each
+one given. HTML input converts to PDF only.
+
+**Font size.** `--font-size` (px; `14` or `14px`) and `--font-size-print` (pt
+unless given in px; `11` or `11pt`) scale the whole page so its body text prints
+at that size, and everything else (headings, tables, figures, spacing) keeps
+its proportion. When both are given, `--font-size-print` wins, as it does for
+Markdown, since a PDF is print output. Only the body's size is not enough here,
+as it is for Markdown: hand-written pages fix most sizes in pixels, so only the
+paragraphs would change. The page is printed from a temporary copy with a
+`<base>` pointing at the original folder (or with the page's own relative
+`<base>` made absolute), so relative images, styles and links still load, and a
+short script that sets the page's CSS `zoom`. The script goes in ahead of the
+page's own content, so it runs even on a page whose `<meta>` content-security
+policy blocks inline scripts.
 
 **Which browser.** The first of these that is found:
 

@@ -140,6 +140,9 @@ OPTIONS:
     --browser PATH      Browser for HTML input (default: found automatically,
                         or DK_MD_BROWSER)
 
+    For HTML input, --font-size and --font-size-print scale the whole page so
+    its body text prints at that size; the other Markdown options do not apply.
+
 EXAMPLES:
     $(basename "$0") input.md                    # Creates input.pdf
     $(basename "$0") input.md output.html        # Creates HTML (auto-detected)

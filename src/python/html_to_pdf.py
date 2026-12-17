@@ -21,6 +21,15 @@ A path named in 1 or 2 that is not an executable is an error rather than a
 reason to keep looking, so a typo never silently selects a different browser.
 The browser's command-line flags come from the same puppeteer config that
 Mermaid rendering uses.
+
+A font size, when asked for, scales the whole page so that its body text prints
+at that size and everything else (headings, tables, figures, spacing) keeps its
+proportion to it. Setting only the body's ``font-size``, as the Markdown path
+does, would not work here: hand-written pages fix most of their sizes in pixels,
+so only the paragraphs would change. The page is printed from a temporary copy
+carrying a ``<base>`` that points at the original folder, so relative images,
+styles and links still resolve, and a short script that sets the page's zoom to
+the requested size divided by the body's own.
 """
 
 from __future__ import annotations
@@ -38,6 +47,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -85,10 +95,96 @@ class PrintOptions:
         wait_ms: Virtual time the page gets to load before printing, in
             milliseconds. Covers web fonts and images fetched over the network.
         timeout_s: Wall-clock limit for the browser process, in seconds.
+        font_size_px: Size the page's body text prints at, in CSS pixels; the
+            rest of the page scales with it. ``None`` prints the page as it is.
     """
 
     wait_ms: int = 10_000
     timeout_s: float = 120.0
+    font_size_px: float | None = None
+
+
+# CSS pixels per unit, for the units a font size may be given in.
+_PX_PER_UNIT = {"px": 1.0, "pt": 96.0 / 72.0}
+_SIZE_PATTERN = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(px|pt)?\s*$", re.IGNORECASE)
+
+
+def parse_font_size(value: str, *, default_unit: str) -> float:
+    """Convert a font size such as ``14``, ``14px`` or ``11pt`` to CSS pixels.
+
+    A bare number is read in ``default_unit``: pixels for ``--font-size`` and
+    points for ``--font-size-print``, matching what each option means for
+    Markdown input.
+
+    Raises:
+        ValueError: if the value is not a positive size in px or pt.
+    """
+    match = _SIZE_PATTERN.match(value)
+    if not match:
+        raise ValueError(f"Not a font size in px or pt: {value!r}")
+    unit = (match.group(2) or default_unit).lower()
+    pixels = float(match.group(1)) * _PX_PER_UNIT[unit]
+    if pixels <= 0:
+        raise ValueError(f"A font size must be greater than zero: {value!r}")
+    return pixels
+
+
+_BASE_TAG = re.compile(r"<base\b[^>]*>", re.IGNORECASE)
+_BASE_HREF = re.compile(r"""(\bhref\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
+_OPENING_TAG = (
+    re.compile(r"<head\b[^>]*>", re.IGNORECASE),
+    re.compile(r"<html\b[^>]*>", re.IGNORECASE),
+)
+
+# Runs once the body exists: zoom = requested size / the body's computed size.
+_ZOOM_SCRIPT = (
+    "<script>(function(){{function z(){{var b=document.body;if(!b)return;"
+    "var s=parseFloat(getComputedStyle(b).fontSize);"
+    "if(s>0)document.documentElement.style.zoom=String({target}/s);}}"
+    "if(document.readyState==='loading')"
+    "document.addEventListener('DOMContentLoaded',z);else z();}})();</script>"
+)
+
+
+def prepare_scaled_page(input_html: Path, font_size_px: float, work_dir: Path) -> Path:
+    """Write a copy of ``input_html`` into ``work_dir`` that prints at a font size.
+
+    The copy resolves relative URLs as the original does: it gains a ``<base>``
+    pointing at the original's folder, or, when the page has its own ``<base>``
+    with a relative address, that address is made absolute against the
+    original's folder. An absolute ``<base>`` is left as it is.
+
+    Returns:
+        The path of the copy.
+    """
+    html = input_html.read_text(encoding="utf-8", errors="surrogateescape")
+    folder_uri = input_html.parent.as_uri() + "/"
+
+    existing = _BASE_TAG.search(html)
+    if existing:
+        tag = existing.group(0)
+        href = _BASE_HREF.search(tag)
+        if href and not urlsplit(href.group(3)).scheme:
+            absolute = urljoin(folder_uri, href.group(3))
+            new_tag = tag[: href.start(3)] + absolute + tag[href.end(3) :]
+            html = html[: existing.start()] + new_tag + html[existing.end() :]
+        injected = ""
+    else:
+        injected = f'<base href="{folder_uri}">'
+    injected += _ZOOM_SCRIPT.format(target=f"{font_size_px:g}")
+
+    for pattern in _OPENING_TAG:
+        opening = pattern.search(html)
+        if opening:
+            html = html[: opening.end()] + injected + html[opening.end() :]
+            break
+    else:
+        html = injected + html
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    copy = work_dir / input_html.name
+    copy.write_text(html, encoding="utf-8", errors="surrogateescape")
+    return copy
 
 
 def _is_executable(path: Path) -> bool:
@@ -258,7 +354,11 @@ def render_pdf(
         # Print to a temporary name so a failed run never leaves a partial
         # file, or a stale earlier PDF, looking like a result.
         staged = Path(profile) / "out.pdf"
-        cmd = build_command(browser, input_html, staged, Path(profile), options, browser_args)
+        page = input_html
+        if options.font_size_px is not None:
+            page = prepare_scaled_page(input_html, options.font_size_px, Path(profile) / "page")
+            logger.info("Scaling the page so its body text prints at %gpx", options.font_size_px)
+        cmd = build_command(browser, page, staged, Path(profile), options, browser_args)
         logger.info("Printing %s with %s", input_html.name, browser)
         logger.debug("Browser command: %s", cmd)
         started = time.monotonic()
@@ -307,8 +407,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=DEFAULT_PUPPETEER_CONFIG,
         help="Puppeteer config to read browser flags and executablePath from",
     )
+    parser.add_argument(
+        "--font-size",
+        help="Size the body text prints at, in px (e.g. 14 or 14px); the page scales with it",
+    )
+    parser.add_argument(
+        "--font-size-print",
+        help="The same, in pt by default (e.g. 11 or 11pt); takes precedence over --font-size",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="Log progress")
     args = parser.parse_args(argv)
+
+    # The PDF is print output, so a print size wins, as @media print does for Markdown.
+    try:
+        font_size_px = (
+            parse_font_size(args.font_size_print, default_unit="pt")
+            if args.font_size_print
+            else parse_font_size(args.font_size, default_unit="px")
+            if args.font_size
+            else None
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
@@ -322,7 +442,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.input,
             args.output,
             browser=browser,
-            options=PrintOptions(wait_ms=args.wait_ms),
+            options=PrintOptions(wait_ms=args.wait_ms, font_size_px=font_size_px),
             puppeteer_config=args.puppeteer_config,
         )
     except (FileNotFoundError, BrowserNotFoundError, PdfRenderError) as exc:

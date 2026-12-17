@@ -27,6 +27,8 @@ from python.html_to_pdf import (
     build_command,
     find_browser,
     load_browser_args,
+    parse_font_size,
+    prepare_scaled_page,
     render_pdf,
 )
 
@@ -288,3 +290,176 @@ class TestNativeScriptHtmlInput:
         assert result.returncode != 0
         assert "already exists" in result.stderr
         assert (tmp_path / "page.pdf").read_text() == "earlier"
+
+
+class TestParseFontSize:
+    @pytest.mark.parametrize(
+        ("value", "default_unit", "expected"),
+        [
+            ("14", "px", 14.0),
+            ("14px", "px", 14.0),
+            ("12pt", "px", 16.0),
+            ("12", "pt", 16.0),
+            ("10.5pt", "pt", 14.0),
+            (" 18PX ", "pt", 18.0),
+        ],
+    )
+    def test_sizes_become_css_pixels(self, value, default_unit, expected):
+        assert parse_font_size(value, default_unit=default_unit) == pytest.approx(expected)
+
+    @pytest.mark.parametrize("value", ["", "0", "-3", "big", "12em", "1.2rem"])
+    def test_anything_else_is_refused(self, value):
+        with pytest.raises(ValueError):
+            parse_font_size(value, default_unit="px")
+
+
+class TestPrepareScaledPage:
+    def test_copy_gets_a_base_for_the_original_folder_and_the_zoom_script(self, tmp_path):
+        source_dir = tmp_path / "site"
+        source_dir.mkdir()
+        page = source_dir / "page.html"
+        page.write_text("<!doctype html><html><head><title>t</title></head><body>x</body></html>")
+
+        copy = prepare_scaled_page(page, 20.0, tmp_path / "work")
+
+        html = copy.read_text(encoding="utf-8")
+        assert copy.parent == tmp_path / "work"
+        assert f'<base href="{source_dir.as_uri()}/">' in html
+        assert "zoom" in html and "20" in html
+        assert html.index("<base") < html.index("<title>")
+
+    def test_page_without_a_head_tag_still_gets_both(self, tmp_path):
+        page = tmp_path / "page.html"
+        page.write_text('<!doctype html>\n<html lang="en">\n<meta charset="utf-8"><p>x</p>')
+        html = prepare_scaled_page(page, 12.0, tmp_path / "work").read_text(encoding="utf-8")
+        assert "<base " in html and "zoom" in html
+        assert html.index("<base") < html.index("<p>")
+
+    def test_a_relative_base_of_the_page_is_made_absolute_not_replaced(self, tmp_path):
+        page = tmp_path / "page.html"
+        page.write_text('<html><head><base href="assets/"></head><body>x</body></html>')
+        html = prepare_scaled_page(page, 12.0, tmp_path / "work").read_text(encoding="utf-8")
+        assert html.count("<base") == 1
+        assert f'<base href="{(tmp_path / "assets").as_uri()}/">' in html
+
+    def test_an_absolute_base_of_the_page_is_left_alone(self, tmp_path):
+        page = tmp_path / "page.html"
+        page.write_text(
+            '<html><head><base href="https://example.com/x/"></head><body>x</body></html>'
+        )
+        html = prepare_scaled_page(page, 12.0, tmp_path / "work").read_text(encoding="utf-8")
+        assert html.count("<base") == 1
+        assert '<base href="https://example.com/x/">' in html
+
+
+# Body text at 16px; the capital H is the probe whose printed height is measured.
+SIZED_PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body{font:16px/1.4 Helvetica,Arial,sans-serif;margin:20px}
+.small{font-size:12px}
+</style></head>
+<body><p>HHHH body text</p><p class="small">small text</p>
+<img src="img/red.png" width="200" height="100" alt="red block"></body></html>
+"""
+
+
+def _cap_height(pdf: Path) -> float:
+    import pypdfium2 as pdfium
+
+    textpage = pdfium.PdfDocument(str(pdf))[0].get_textpage()
+    text = textpage.get_text_range()
+    index = text.index("HHHH")
+    _left, bottom, _right, top = textpage.get_charbox(index)
+    return top - bottom
+
+
+def _write_sized_page(tmp_path: Path) -> Path:
+    from PIL import Image
+
+    (tmp_path / "img").mkdir()
+    Image.new("RGB", (20, 10), (255, 0, 0)).save(tmp_path / "img" / "red.png")
+    page = tmp_path / "sized.html"
+    page.write_text(SIZED_PAGE, encoding="utf-8")
+    return page
+
+
+class TestRenderPdfAtAFontSize:
+    def test_body_text_prints_at_the_requested_size(self, browser, tmp_path):
+        pytest.importorskip("pypdfium2")
+        page = _write_sized_page(tmp_path)
+        heights = {}
+        for size in (12.0, 16.0, 24.0):
+            out = tmp_path / f"at-{size:g}.pdf"
+            render_pdf(page, out, browser=browser, options=PrintOptions(font_size_px=size))
+            heights[size] = _cap_height(out)
+        unscaled = tmp_path / "unscaled.pdf"
+        render_pdf(page, unscaled, browser=browser)
+
+        # The page's own size is 16px, so asking for 16 changes nothing...
+        assert heights[16.0] == pytest.approx(_cap_height(unscaled), rel=0.03)
+        # ...and the others scale the text in proportion.
+        assert heights[24.0] / heights[16.0] == pytest.approx(1.5, rel=0.06)
+        assert heights[12.0] / heights[16.0] == pytest.approx(0.75, rel=0.06)
+
+    def test_relative_images_still_load_from_the_scaled_copy(self, browser, tmp_path):
+        pdfium = pytest.importorskip("pypdfium2")
+        page = _write_sized_page(tmp_path)
+        out = tmp_path / "scaled.pdf"
+
+        render_pdf(page, out, browser=browser, options=PrintOptions(font_size_px=24.0))
+
+        image = pdfium.PdfDocument(str(out))[0].render(scale=1).to_pil().convert("RGB")
+        width, height = image.size
+        reds = sum(
+            1
+            for x in range(0, width, 4)
+            for y in range(0, height, 4)
+            if image.getpixel((x, y)) == (255, 0, 0)
+        )
+        assert reds > 50, "the relative image did not load in the scaled copy"
+
+
+class TestNativeScriptFontSize:
+    def test_font_size_is_applied_not_ignored(self, browser, tmp_path):
+        pytest.importorskip("pypdfium2")
+        page = _write_sized_page(tmp_path)
+
+        big = run_native(
+            "--browser", str(browser), "--font-size", "24", page.name, "big.pdf", cwd=tmp_path
+        )
+        plain = run_native("--browser", str(browser), page.name, "plain.pdf", cwd=tmp_path)
+
+        assert big.returncode == 0, big.stdout + big.stderr
+        assert plain.returncode == 0, plain.stdout + plain.stderr
+        assert "--font-size" not in big.stdout
+        ratio = _cap_height(tmp_path / "big.pdf") / _cap_height(tmp_path / "plain.pdf")
+        assert ratio == pytest.approx(1.5, rel=0.06)
+
+    def test_print_size_wins_over_screen_size(self, browser, tmp_path):
+        pytest.importorskip("pypdfium2")
+        page = _write_sized_page(tmp_path)
+
+        both = run_native(
+            "--browser",
+            str(browser),
+            "--font-size",
+            "32",
+            "--font-size-print",
+            "18pt",
+            page.name,
+            "both.pdf",
+            cwd=tmp_path,
+        )
+        plain = run_native("--browser", str(browser), page.name, "plain.pdf", cwd=tmp_path)
+
+        assert both.returncode == 0, both.stdout + both.stderr
+        assert plain.returncode == 0
+        # 18pt is 24px, so 1.5 times the page's 16px; 32px would be 2.
+        ratio = _cap_height(tmp_path / "both.pdf") / _cap_height(tmp_path / "plain.pdf")
+        assert ratio == pytest.approx(1.5, rel=0.06)
+
+    def test_an_unusable_size_is_refused(self, tmp_path):
+        (tmp_path / "page.html").write_text("<p>hi</p>")
+        result = run_native("--font-size", "huge", "page.html", cwd=tmp_path)
+        assert result.returncode != 0
+        assert not (tmp_path / "page.pdf").exists()

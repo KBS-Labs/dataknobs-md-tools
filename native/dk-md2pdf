@@ -157,8 +157,9 @@ Output format is auto-detected from file extension (.html/.htm for HTML, .pdf fo
 
 An HTML file (.html/.htm) as input is printed to PDF by a headless Chrome or
 Chromium, so the PDF matches the page as a browser shows it. The page's own
-CSS decides its look: the Markdown options (theme, fonts, TOC, Mermaid) do not
-apply. The browser is found automatically; set DK_MD_BROWSER or use --browser
+CSS decides its look: the Markdown options (theme, font families, TOC,
+Mermaid) do not apply. --font-size and --font-size-print scale the whole page
+so its body text prints at that size. The browser is found automatically; set DK_MD_BROWSER or use --browser
 to choose one.
 
 OPTIONS:
@@ -340,7 +341,8 @@ fi
 # HTML input: print it with a headless browser (python/html_to_pdf.py), not
 # pandoc and WeasyPrint. WeasyPrint is not a browser and mis-renders modern CSS
 # that hand-written pages use, such as light-dark() colours, which it draws
-# black. The Markdown steps (Mermaid, pandoc, themes, fonts) do not apply.
+# black. The Markdown steps (Mermaid, pandoc, themes, font families) do not
+# apply; --font-size and --font-size-print scale the page instead.
 INPUT_EXT_LOWER=$(echo "${INPUT_FILE##*.}" | tr '[:upper:]' '[:lower:]')
 if [ "$INPUT_EXT_LOWER" = "html" ] || [ "$INPUT_EXT_LOWER" = "htm" ]; then
     if [ -z "$OUTPUT_FILE" ]; then
@@ -362,8 +364,6 @@ if [ "$INPUT_EXT_LOWER" = "html" ] || [ "$INPUT_EXT_LOWER" = "htm" ]; then
     [ "$SHOW_FILENAME" = true ] && IGNORED+=("--show-filename")
     [ -n "$FONT_BODY" ] && IGNORED+=("--font-body")
     [ -n "$FONT_CODE" ] && IGNORED+=("--font-code")
-    [ -n "$FONT_SIZE" ] && IGNORED+=("--font-size")
-    [ -n "$FONT_SIZE_PRINT" ] && IGNORED+=("--font-size-print")
     if [ ${#IGNORED[@]} -gt 0 ]; then
         print_warning "Ignored for HTML input (the page's own CSS applies): ${IGNORED[*]}"
     fi
@@ -381,6 +381,9 @@ if [ "$INPUT_EXT_LOWER" = "html" ] || [ "$INPUT_EXT_LOWER" = "htm" ]; then
 
     HTML_ARGS=("$INPUT_ABS" "$OUTPUT_ABS")
     [ -n "$BROWSER" ] && HTML_ARGS+=(--browser "$BROWSER")
+    # A font size scales the whole page, so the body text prints at that size.
+    [ -n "$FONT_SIZE" ] && HTML_ARGS+=(--font-size "$FONT_SIZE")
+    [ -n "$FONT_SIZE_PRINT" ] && HTML_ARGS+=(--font-size-print "$FONT_SIZE_PRINT")
     [ "$VERBOSE" = true ] && HTML_ARGS+=(--verbose)
 
     print_info "Processing: $INPUT_FILE → $OUTPUT_FILE"
