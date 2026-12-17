@@ -112,10 +112,12 @@ usage() {
     cat << EOF
 DataKnobs Markdown Tools
 
-This tool converts Markdown files with Mermaid diagrams to PDF or HTML.
+This tool converts Markdown files with Mermaid diagrams to PDF or HTML,
+and prints HTML pages to PDF with a headless Chrome or Chromium.
 Auto-detects and uses the best available method (native preferred for performance).
 
 Usage: $(basename "$0") [OPTIONS] input.md [output]
+       $(basename "$0") [OPTIONS] input.html [output.pdf]
 
 OPTIONS:
     -h, --help          Show this help message
@@ -135,6 +137,11 @@ OPTIONS:
     --font-code FONT    Font for code blocks (e.g., "Monaco", "Courier")
     --font-size SIZE    Base font size in pixels (default: 16)
     --font-size-print SIZE  Print font size in points (default: 12pt)
+    --browser PATH      Browser for HTML input (default: found automatically,
+                        or DK_MD_BROWSER)
+
+    For HTML input, --font-size and --font-size-print scale the whole page so
+    its body text prints at that size; the other Markdown options do not apply.
 
 EXAMPLES:
     $(basename "$0") input.md                    # Creates input.pdf
@@ -146,6 +153,7 @@ EXAMPLES:
     $(basename "$0") --list-fonts                # List all available fonts
     $(basename "$0") --font-body "Georgia" --font-code "Monaco" input.md # Custom fonts
     $(basename "$0") --font-size 14 input.md     # Larger font size
+    $(basename "$0") page.html                   # Print an HTML page to page.pdf
 
 INSTALLATION:
     Docker method (recommended):

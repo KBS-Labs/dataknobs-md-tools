@@ -139,7 +139,10 @@ This ensures both Docker and native installations work correctly regardless of t
 
 ```bash
 dk-md2pdf [OPTIONS] input.md [output]
+dk-md2pdf [OPTIONS] input.html [output.pdf]
 ```
+
+An HTML file as input is printed to PDF by a headless browser; see [HTML Input](#html-input).
 
 **Output Format Auto-Detection**: The tool automatically detects the output format based on file extension:
 - `.html` or `.htm` → HTML output
@@ -164,6 +167,7 @@ dk-md2pdf [OPTIONS] input.md [output]
 | `--font-code FONT` | Font for code blocks (e.g., "Monaco") | system default |
 | `--font-size SIZE` | Base font size in pixels | 16 |
 | `--font-size-print SIZE` | Print font size (e.g., "11pt") | 12pt |
+| `--browser PATH` | Browser for HTML input | found automatically |
 
 ### Examples
 
@@ -328,6 +332,65 @@ Generate both PDF and HTML in a single command:
 ```bash
 dk-md2pdf --keep-html input.md output.pdf
 # Creates: output.pdf and output.html
+```
+
+## HTML Input
+
+Give an `.html` or `.htm` file as input and it is printed to PDF by a headless
+Chrome or Chromium, so the PDF matches the page as a browser shows it:
+
+```bash
+dk-md2pdf page.html                 # Creates page.pdf
+dk-md2pdf page.html out/report.pdf  # Choose the output
+dk-md2pdf -v page.html              # Show which browser printed it
+dk-md2pdf --font-size 13 page.html  # Smaller: body text at 13px, the rest in proportion
+```
+
+**Why a browser and not WeasyPrint.** WeasyPrint renders the HTML that pandoc
+produces from Markdown well, but it is not a browser: it runs no JavaScript and
+does not support some modern CSS that hand-written pages use. `light-dark()`
+colours come out black, and `repeat(auto-fit, ...)` grids are dropped. Markdown
+input still goes through pandoc and WeasyPrint as before.
+
+**What does not apply.** The page's own CSS decides how it looks, so the
+Markdown options (`--theme`, `--toc`, `--font-body`, `--font-code`,
+`--keep-html`, Mermaid) are ignored for HTML input, with a warning naming each
+one given. HTML input converts to PDF only.
+
+**Font size.** `--font-size` (px; `14` or `14px`) and `--font-size-print` (pt
+unless given in px; `11` or `11pt`) scale the whole page so its body text prints
+at that size, and everything else (headings, tables, figures, spacing) keeps
+its proportion. When both are given, `--font-size-print` wins, as it does for
+Markdown, since a PDF is print output. Only the body's size is not enough here,
+as it is for Markdown: hand-written pages fix most sizes in pixels, so only the
+paragraphs would change. The page is printed from a temporary copy with a
+`<base>` pointing at the original folder (or with the page's own relative
+`<base>` made absolute), so relative images, styles and links still load, and a
+short script that sets the page's CSS `zoom`. The script goes in ahead of the
+page's own content, so it runs even on a page whose `<meta>` content-security
+policy blocks inline scripts.
+
+**Which browser.** The first of these that is found:
+
+1. `--browser PATH`;
+2. the `DK_MD_BROWSER` environment variable;
+3. `PUPPETEER_EXECUTABLE_PATH` (the Docker image sets it to its Chromium);
+4. `executablePath` in `src/config/puppeteer-config.json`;
+5. Google Chrome or Chromium in its usual install location;
+6. `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser` or `chrome` on `PATH`;
+7. the newest browser in puppeteer's cache (`~/.cache/puppeteer`, or
+   `PUPPETEER_CACHE_DIR`), where mermaid-cli's install puts one.
+
+A path given by `--browser` or `DK_MD_BROWSER` that is not an executable is an
+error, not a reason to try the next. The browser's flags come from the same
+`puppeteer-config.json` that Mermaid rendering uses, and each run uses a
+throwaway profile, so a browser you already have open is not disturbed. Web
+fonts and images get 10 seconds of page time to load before printing; the
+module takes `--wait-ms` to change that:
+
+```bash
+# from the project root; give absolute paths, or paths from there
+uv run python -m python.html_to_pdf --wait-ms 20000 /path/to/page.html /path/to/page.pdf
 ```
 
 ## Mermaid Diagram Support

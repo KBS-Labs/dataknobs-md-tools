@@ -13,6 +13,8 @@ dev = [
     "ruff>=0.4.0",
     "mypy>=1.10.0",
     "pyyaml>=6.0",
+    "pypdfium2>=4.0",
+    "pillow>=10.0",
 ]
 
 [build-system]
